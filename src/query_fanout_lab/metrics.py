@@ -40,6 +40,10 @@ def summarize(questions: list[dict], subqueries: list[dict], small_cost_ratio: f
     fan_cost = fan_big + fan_small * small_cost_ratio
     base_big = sum(q["baseline_tokens"] for q in both)
 
+    def saved_pct(ratio: float) -> float:
+        cost = fan_big + fan_small * ratio
+        return round(100 * (1 - cost / base_big), 1) if base_big else 0.0
+
     return {
         "questions_compared": n,
         "avg_subqueries": round(len(subs) / n, 1),
@@ -54,6 +58,10 @@ def summarize(questions: list[dict], subqueries: list[dict], small_cost_ratio: f
         "baseline_big_tokens": base_big,
         "baseline_cost_units": base_big,
         "cost_saved_pct": round(100 * (1 - fan_cost / base_big), 1) if base_big else 0.0,
+        "saved_pct_if_ratio_0.2": saved_pct(0.2),
+        "saved_pct_if_ratio_0.5": saved_pct(0.5),
+        "saved_pct_if_ratio_1.0": saved_pct(1.0),
+        "break_even_ratio": round((base_big - fan_big) / fan_small, 2) if fan_small else None,
         "big_tokens_saved_pct": round(100 * (1 - fan_big / base_big), 1) if base_big else 0.0,
         "fanout_score": round(sum(score(q["answer"], q["keywords"]) for q in both) / n, 2),
         "baseline_score": round(sum(score(q["baseline_answer"], q["keywords"]) for q in both) / n, 2),

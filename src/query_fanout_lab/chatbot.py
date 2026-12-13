@@ -40,15 +40,16 @@ def page_title(source_text: str | None) -> str | None:
 
 
 async def ask(llm, big_model, small_model, source, message, history=(), workers=4,
-              max_subqueries=5, compare=False) -> dict:
+              max_subqueries=5, compare=False, cache=None) -> dict:
     """Answer one chat message with fan-out. Uses a throw-away in-memory database per turn."""
     start = time.perf_counter()
     question, rewrite_tokens = await standalone_question(llm, big_model, list(history), message)
 
+    hits_before = cache.hits if cache is not None else 0
     store = Store(":memory:")
     store.add_questions([(question, [])])
     await run_pipeline(llm, big_model, small_model, source, store, workers=workers,
-                       max_subqueries=max_subqueries, baseline=compare)
+                       max_subqueries=max_subqueries, baseline=compare, cache=cache)
     row = store.all_questions()[0]
     subs = store.all_subqueries()
 
@@ -58,6 +59,7 @@ async def ask(llm, big_model, small_model, source, message, history=(), workers=
         "answer": (row["answer"] or "").strip() or "(no answer: a model call failed, try again)",
         "queries": [s["query"] for s in subs],
         "pages": [t for t in (page_title(s["source_text"]) for s in subs) if t],
+        "cached_lookups": (cache.hits - hits_before) if cache is not None else 0,
         "failed": sum(s["status"] == "failed" for s in subs),
         "summaries": [s["summary"] for s in subs],
         "big_tokens": rewrite_tokens + row["plan_tokens"] + row["collate_tokens"],
@@ -66,5 +68,6 @@ async def ask(llm, big_model, small_model, source, message, history=(), workers=
     }
     if compare:
         result["baseline_answer"] = row["baseline_answer"]
-        result["baseline_big_tokens"] = row["baseline_tokens"]
+        # The big model alone also needs the standalone question, so it pays for the rewrite too.
+        result["baseline_big_tokens"] = row["baseline_tokens"] + rewrite_tokens
     return result

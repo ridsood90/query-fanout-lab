@@ -33,6 +33,28 @@ ANSWER_SYSTEM = (
 )
 
 
+class LookupCache:
+    """Remembers the fetched text and its summary for each search query.
+
+    A repeated lookup (same query again, later in a chat) then costs no fetch and no small-model
+    tokens. The summary was written for the first question that used the query, so it can miss
+    facts a later question needs from the same page.
+    """
+
+    def __init__(self):
+        self.items: dict[str, tuple[str, str]] = {}
+        self.hits = 0
+
+    def get(self, query: str):
+        item = self.items.get(query.casefold())
+        if item:
+            self.hits += 1
+        return item
+
+    def put(self, query: str, text: str, summary: str) -> None:
+        self.items[query.casefold()] = (text, summary)
+
+
 def parse_plan(content: str, question: str, max_n: int) -> list[str]:
     """Read the planner's JSON. On bad output, fall back to the whole question as one query."""
     try:
@@ -69,13 +91,18 @@ async def plan_all(llm, big_model, store, max_subqueries=5, concurrency=4) -> No
     await asyncio.gather(*(plan_one(q) for q in store.questions_with_status("new")))
 
 
-async def _fetch_worker(llm, small_model, source, store) -> None:
+async def _fetch_worker(llm, small_model, source, store, cache=None) -> None:
     while True:
         sub = store.claim_subquery()
         if sub is None:
             return
         start = time.perf_counter()
         try:
+            cached = cache.get(sub["query"]) if cache is not None else None
+            if cached:
+                text, summary = cached
+                store.finish_subquery(sub["id"], "done", text, summary, 0, time.perf_counter() - start)
+                continue
             text = await source.fetch(sub["query"])
             if text:
                 summary, tokens = await llm.ask(
@@ -84,13 +111,15 @@ async def _fetch_worker(llm, small_model, source, store) -> None:
             else:
                 summary, tokens = "Nothing relevant.", 0
             store.finish_subquery(sub["id"], "done", text, summary, tokens, time.perf_counter() - start)
+            if cache is not None and text:
+                cache.put(sub["query"], text, summary)
         except Exception as exc:  # one bad sub-query must not stop the run
             store.finish_subquery(sub["id"], "failed", None, None, 0, time.perf_counter() - start,
                                   error=f"{type(exc).__name__}: {exc}")
 
 
-async def fetch_all(llm, small_model, source, store, workers=4) -> None:
-    await asyncio.gather(*(_fetch_worker(llm, small_model, source, store) for _ in range(workers)))
+async def fetch_all(llm, small_model, source, store, workers=4, cache=None) -> None:
+    await asyncio.gather(*(_fetch_worker(llm, small_model, source, store, cache) for _ in range(workers)))
 
 
 async def collate_all(llm, big_model, store, concurrency=4) -> None:
@@ -138,13 +167,13 @@ async def baseline_all(llm, big_model, store, concurrency=4) -> None:
 
 
 async def run_pipeline(llm, big_model, small_model, source, store, workers=4,
-                       max_subqueries=5, baseline=True) -> dict:
+                       max_subqueries=5, baseline=True, cache=None) -> dict:
     """Run all stages. Safe to call again after a crash: each stage only does unfinished work."""
     store.reset_running()
     times = {}
     for name, stage in (
         ("plan_s", lambda: plan_all(llm, big_model, store, max_subqueries, workers)),
-        ("fetch_s", lambda: fetch_all(llm, small_model, source, store, workers)),
+        ("fetch_s", lambda: fetch_all(llm, small_model, source, store, workers, cache)),
         ("collate_s", lambda: collate_all(llm, big_model, store, workers)),
         ("baseline_s", (lambda: baseline_all(llm, big_model, store, workers)) if baseline else None),
     ):

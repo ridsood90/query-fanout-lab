@@ -97,6 +97,9 @@ multi-process use is not tested.
 - `cost_units = big tokens + small tokens * ratio`. The ratio (default 0.2) is an
   assumption, about the parameter ratio of the two models, not a real price. Change it with `--ratio`.
 - Invented numbers: how many summaries contain a number (2+ digits) that is not in the text they were made from. The small model should only copy facts, so such a number is a hallucination.
+- Break-even ratio: `(baseline big tokens - fan-out big tokens) / small tokens`. Fan-out is cheaper
+  only if a small-model token costs less than this share of a big-model token. The summary also
+  shows the saving at ratios 0.2, 0.5 and 1.0, so you do not have to trust one guess.
 - Score: the share of expected keywords found in the answer. It checks facts, not wording,
   so treat it as a sanity check.
 
@@ -137,8 +140,23 @@ one call is counted in the big-model tokens. The fan-out then runs on the standa
 with a throw-away in-memory database per turn. Commands: `/clear` forgets the conversation,
 `/quit` exits.
 
+Memory: lookups are remembered for the session (`LookupCache`). Asking about the same pages again
+reuses the fetched text and its summary, with no fetch and no small-model tokens. `--no-memory`
+turns it off. The cost is quality: the remembered summary was written for the first question that
+used the query, so a later question that needs other facts from the same page does not get them.
+With `--compare`, the big model alone is charged for the rewrite step too, because it also needs
+the standalone question.
+
 Limits: every message is treated as a question to look up, so "thanks" or "hi" also goes to
 Wikipedia. There is no memory of facts between turns beyond the rewrite step.
+
+## Choosing the cost ratio
+
+The ratio is how much a small-model token costs compared with a big-model token. Two real
+reference points (checked December 2026, list prices change): by size, 1.7B / 8B parameters is
+about 0.2; at one hosted provider (Fireworks AI) Qwen3 1.7B was listed at $0.10 per 1M tokens and
+Qwen3 8B at $0.20, which is 0.5. Prices differ a lot between providers, so only compare two
+models from the same provider. Locally there is no price, only time and memory.
 
 ## Notes
 

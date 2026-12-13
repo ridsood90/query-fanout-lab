@@ -6,7 +6,7 @@ from fakes import Crash, FakeClient, FakeSource
 from query_fanout_lab.chatbot import MAX_HISTORY, ask, page_title, standalone_question
 from query_fanout_lab.llm import LLM
 from query_fanout_lab.metrics import score, summarize, unsupported_numbers
-from query_fanout_lab.pipeline import parse_plan, run_pipeline
+from query_fanout_lab.pipeline import LookupCache, parse_plan, run_pipeline
 from query_fanout_lab.store import Store
 from query_fanout_lab.wikipedia import parse_extracts
 
@@ -145,6 +145,9 @@ def test_fanout_uses_fewer_big_tokens_when_sources_are_long():
     assert stats["fanout_small_tokens"] > 0
     assert stats["summaries_checked"] == len(store.all_subqueries())
     assert stats["summaries_with_invented_numbers"] == 0
+    expected = round((stats["baseline_big_tokens"] - stats["fanout_big_tokens"]) / stats["fanout_small_tokens"], 2)
+    assert stats["break_even_ratio"] == expected
+    assert stats["saved_pct_if_ratio_0.2"] > stats["saved_pct_if_ratio_0.5"] > stats["saved_pct_if_ratio_1.0"]
 
 
 def test_summarize_with_nothing_compared():
@@ -214,3 +217,31 @@ def test_page_title():
     assert page_title("Mount Everest: is a mountain") == "Mount Everest"
     assert page_title("no title here " * 20) is None
     assert page_title(None) is None
+
+
+def test_chat_memory_skips_repeat_lookups():
+    cache, source, llm = LookupCache(), FakeSource(), LLM(FakeClient())
+    message = "Who wrote Hamlet and who wrote Emma?"
+    first = asyncio.run(ask(llm, "big", "small", source, message, cache=cache))
+    fetched = len(source.queries)
+    second = asyncio.run(ask(llm, "big", "small", source, message, cache=cache))
+    assert first["cached_lookups"] == 0 and first["small_tokens"] > 0
+    assert len(source.queries) == fetched  # nothing fetched a second time
+    assert second["cached_lookups"] == len(second["queries"])
+    assert second["small_tokens"] == 0
+    assert second["answer"] == first["answer"]
+
+
+def test_chat_without_memory_fetches_again():
+    source, llm = FakeSource(), LLM(FakeClient())
+    message = "Who wrote Hamlet and who wrote Emma?"
+    asyncio.run(ask(llm, "big", "small", source, message))
+    asyncio.run(ask(llm, "big", "small", source, message))
+    assert len(source.queries) == 4
+
+
+def test_failed_lookups_are_not_remembered():
+    cache = LookupCache()
+    asyncio.run(ask(LLM(FakeClient()), "big", "small", FakeSource(fail_on="Emma"),
+                    "Who wrote Hamlet and who wrote Emma?", cache=cache))
+    assert list(cache.items) == ["who wrote hamlet"]

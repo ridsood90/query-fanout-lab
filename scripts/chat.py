@@ -15,6 +15,7 @@ import ollama
 
 from query_fanout_lab.chatbot import ask
 from query_fanout_lab.llm import LLM
+from query_fanout_lab.pipeline import LookupCache
 from query_fanout_lab.wikipedia import WikipediaSource
 
 
@@ -24,6 +25,8 @@ def show(turn: dict, ratio: float) -> None:
     print(f"  searched: {' | '.join(turn['queries'])}")
     if turn["pages"]:
         print(f"  pages:    {' · '.join(turn['pages'])}")
+    if turn["cached_lookups"]:
+        print(f"  from memory: {turn['cached_lookups']} lookup(s), no fetch and no small-model tokens")
     if turn["failed"]:
         print(f"  {turn['failed']} lookup(s) failed")
     print(f"\n{turn['answer']}\n")
@@ -34,6 +37,13 @@ def show(turn: dict, ratio: float) -> None:
         base = turn["baseline_big_tokens"]
         saved = 100 * (1 - cost / base) if base else 0.0
         print(f"  [big model alone would use {base} tok (this turn saved {saved:.0f}%)]")
+        if turn["small_tokens"]:
+            even = (base - turn["big_tokens"]) / turn["small_tokens"]
+            if even > 0:
+                print(f"  [break-even ratio {even:.2f}: fan-out is cheaper only if a small-model token "
+                      f"costs less than {even:.0%} of a big-model token]")
+            else:
+                print("  [fan-out is not cheaper this turn, even if small-model tokens were free]")
 
 
 async def main(args) -> None:
@@ -42,6 +52,7 @@ async def main(args) -> None:
         await llm.ask(model, "Reply briefly.", "hi")
     source = WikipediaSource(pages=args.pages, max_chars=args.max_chars)
 
+    cache = None if args.no_memory else LookupCache()
     history: list[tuple[str, str]] = []
     print("Ask a question. /clear forgets the conversation, /quit exits.")
     while True:
@@ -60,7 +71,7 @@ async def main(args) -> None:
 
         turn = await ask(llm, args.big_model, args.small_model, source, message, history,
                          workers=args.workers, max_subqueries=args.max_subqueries,
-                         compare=args.compare)
+                         compare=args.compare, cache=cache)
         show(turn, args.ratio)
         history.append((message, turn["answer"]))
         with open(args.log, "a") as f:
@@ -79,6 +90,7 @@ if __name__ == "__main__":
     parser.add_argument("--num-ctx", type=int, default=8192)
     parser.add_argument("--ratio", type=float, default=0.2, help="small-model cost relative to big (assumption)")
     parser.add_argument("--compare", action="store_true", help="also run the big model alone and show its tokens")
+    parser.add_argument("--no-memory", action="store_true", help="do not reuse earlier lookups")
     parser.add_argument("--log", default="chat_log.jsonl")
     try:
         asyncio.run(main(parser.parse_args()))
