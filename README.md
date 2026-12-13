@@ -183,6 +183,22 @@ the standalone question.
 Limits: every message is treated as a question to look up, so "thanks" or "hi" also goes to
 Wikipedia. There is no memory of facts between turns beyond the rewrite step.
 
+## Report: charts of the runs
+
+```bash
+PYTHONPATH=src python scripts/report.py fanout-1.7b.db fanout-4b.db    # any number of run databases
+open report.html                                                      # or open it in a browser
+```
+
+One HTML page, no internet and no JavaScript needed. Each database is one run, with its own colour
+in every chart; grey is always the big model alone. It shows:
+- cost saved against the baseline for every small-token price (the break-even ratio is ringed),
+- big-model tokens and small-model tokens,
+- the answer score and the share of summaries with an invented number,
+- tables with every number, and the score per question.
+
+Run it again after each new run. Databases with no baseline answers are skipped.
+
 ## Wikipedia rules
 
 Wikimedia requires every API client to send a User-Agent that says how to contact you, and asks for

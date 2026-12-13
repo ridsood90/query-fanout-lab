@@ -5,3 +5,4 @@ __pycache__/
 results/
 *.pyc
 *.jsonl
+report*.html
