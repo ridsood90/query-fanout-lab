@@ -8,7 +8,7 @@ API = "https://en.wikipedia.org/w/api.php"
 USER_AGENT = "query-fanout-lab/0.1 (personal learning project)"
 
 
-def parse_extracts(data: dict, pages: int = 2, max_chars: int = 2000) -> str:
+def parse_extracts(data: dict, pages: int = 1, max_chars: int = 2500) -> str:
     """Turn the API reply into plain text: 'Title: intro' for the best pages, cut to max_chars."""
     found = list(data.get("query", {}).get("pages", {}).values())
     found.sort(key=lambda p: p.get("index", 0))
@@ -22,8 +22,8 @@ def parse_extracts(data: dict, pages: int = 2, max_chars: int = 2000) -> str:
 
 
 class WikipediaSource:
-    def __init__(self, client: httpx.AsyncClient | None = None, pages: int = 2,
-                 max_chars: int = 2000, retries: int = 2):
+    def __init__(self, client: httpx.AsyncClient | None = None, pages: int = 1,
+                 max_chars: int = 2500, retries: int = 2):
         self.client = client or httpx.AsyncClient(timeout=15, headers={"User-Agent": USER_AGENT})
         self.pages = pages
         self.max_chars = max_chars

@@ -18,14 +18,19 @@ PLAN_SCHEMA = {
 }
 
 PLAN_SYSTEM = (
-    "Split the user's question into short, independent Wikipedia search queries "
-    "(a few words each), one per fact needed. At most {n} queries. Reply as JSON."
+    "Split the user's question into independent Wikipedia lookups, one per thing to look up. "
+    "Each query is the name of a Wikipedia page, such as 'Mount Everest' or 'Statue of Liberty', "
+    "not a sentence or a question. At most {n} queries. Reply as JSON."
 )
 SUMMARISE_SYSTEM = (
-    "Summarise only what is relevant to the search query, in at most 3 sentences. "
-    "Use only the text given. If nothing is relevant, reply: Nothing relevant."
+    "Copy the facts from the text that are relevant to the search query (names, dates, numbers), "
+    "in at most 3 sentences. Do not add anything that is not in the text. "
+    "If the text has nothing relevant, reply exactly: Nothing relevant."
 )
-ANSWER_SYSTEM = "Answer the question using only the material given. Be brief: at most 5 sentences."
+ANSWER_SYSTEM = (
+    "Answer the question using only the material given. If a fact is not in the material, "
+    "say it was not found. Do not use outside knowledge. Be brief: at most 5 sentences."
+)
 
 
 def parse_plan(content: str, question: str, max_n: int) -> list[str]:

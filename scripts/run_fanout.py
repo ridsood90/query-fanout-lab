@@ -36,7 +36,7 @@ async def main(args) -> None:
     for model in (args.big_model, args.small_model):  # load both models before timing
         await llm.ask(model, "Reply briefly.", "hi")
 
-    source = WikipediaSource(max_chars=args.max_chars)
+    source = WikipediaSource(pages=args.pages, max_chars=args.max_chars)
     times = await run_pipeline(
         llm, args.big_model, args.small_model, source, store,
         workers=args.workers, max_subqueries=args.max_subqueries, baseline=not args.no_baseline,
@@ -59,7 +59,8 @@ if __name__ == "__main__":
     parser.add_argument("--n", type=int, default=12, help="questions to queue if the database is empty")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--max-subqueries", type=int, default=5)
-    parser.add_argument("--max-chars", type=int, default=2000, help="characters fetched per sub-query")
+    parser.add_argument("--pages", type=int, default=1, help="Wikipedia pages fetched per sub-query")
+    parser.add_argument("--max-chars", type=int, default=2500, help="characters fetched per sub-query")
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds per model call")
     parser.add_argument("--num-ctx", type=int, default=8192)
     parser.add_argument("--ratio", type=float, default=0.2, help="small-model cost relative to big (assumption)")

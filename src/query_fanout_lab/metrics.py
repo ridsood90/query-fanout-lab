@@ -1,3 +1,18 @@
+import re
+
+
+def unsupported_numbers(summary: str | None, source: str | None) -> list[str]:
+    """Numbers (2+ digits) in a summary that do not appear in the text it was made from.
+
+    A summary should only copy facts from its source, so any such number was invented
+    (or changed) by the model. This is a cheap hallucination check for small-model summaries.
+    """
+    source_plain = (source or "").replace(",", "")
+    found = re.findall(r"\d[\d,]*(?:\.\d+)?", summary or "")
+    numbers = {n.replace(",", "") for n in found}
+    return sorted(n for n in numbers if len(n.replace(".", "")) >= 2 and n not in source_plain)
+
+
 def score(answer: str | None, keywords: list[str]) -> float:
     """Share of keywords found in the answer, ignoring case."""
     if not answer or not keywords:
@@ -29,6 +44,10 @@ def summarize(questions: list[dict], subqueries: list[dict], small_cost_ratio: f
         "questions_compared": n,
         "avg_subqueries": round(len(subs) / n, 1),
         "failed_subqueries": sum(s["status"] == "failed" for s in subs),
+        "summaries_with_invented_numbers": sum(
+            bool(unsupported_numbers(s["summary"], s["source_text"])) for s in subs if s["source_text"]
+        ),
+        "summaries_checked": sum(1 for s in subs if s["source_text"]),
         "fanout_big_tokens": fan_big,
         "fanout_small_tokens": fan_small,
         "fanout_cost_units": round(fan_cost),

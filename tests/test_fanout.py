@@ -4,7 +4,7 @@ import pytest
 from fakes import Crash, FakeClient, FakeSource
 
 from query_fanout_lab.llm import LLM
-from query_fanout_lab.metrics import score, summarize
+from query_fanout_lab.metrics import score, summarize, unsupported_numbers
 from query_fanout_lab.pipeline import parse_plan, run_pipeline
 from query_fanout_lab.store import Store
 from query_fanout_lab.wikipedia import parse_extracts
@@ -58,6 +58,14 @@ def test_score():
     assert score("Hamlet was written by Shakespeare", ["hamlet", "Shakespeare"]) == 1.0
     assert score("Hamlet", ["hamlet", "Emma"]) == 0.5
     assert score(None, ["x"]) == 0.0
+
+
+def test_unsupported_numbers():
+    source = "K2 was first climbed in 1954 by an Italian expedition. It is 8,611 m high."
+    assert unsupported_numbers("First climbed in 1954; 8611 m.", source) == []
+    assert unsupported_numbers("First climbed in 1953 by George Bell.", source) == ["1953"]
+    assert unsupported_numbers("It has 3 sentences.", source) == []  # single digits ignored
+    assert unsupported_numbers(None, None) == []
 
 
 # --- the pipeline ---
@@ -134,6 +142,8 @@ def test_fanout_uses_fewer_big_tokens_when_sources_are_long():
     assert stats["fanout_big_tokens"] < stats["baseline_big_tokens"]
     assert stats["big_tokens_saved_pct"] > 0
     assert stats["fanout_small_tokens"] > 0
+    assert stats["summaries_checked"] == len(store.all_subqueries())
+    assert stats["summaries_with_invented_numbers"] == 0
 
 
 def test_summarize_with_nothing_compared():

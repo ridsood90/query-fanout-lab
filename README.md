@@ -24,6 +24,7 @@ difference is who reads the raw text.
 - Small-model tokens.
 - `cost_units = big tokens + small tokens * ratio`. The ratio (default 0.2) is an
   assumption, about the parameter ratio of the two models, not a real price. Change it with `--ratio`.
+- Invented numbers: how many summaries contain a number (2+ digits) that is not in the text they were made from. The small model should only copy facts, so such a number is a hallucination.
 - Score: the share of expected keywords found in the answer. It checks facts, not wording,
   so treat it as a sanity check.
 
