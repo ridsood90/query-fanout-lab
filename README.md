@@ -119,6 +119,27 @@ PYTHONPATH=src python scripts/run_fanout.py --fresh --n 12    # all questions
 
 Start `ollama serve` with `OLLAMA_NUM_PARALLEL=4` so the workers can run at the same time.
 
+## Chat
+
+```bash
+PYTHONPATH=src python scripts/chat.py            # ask questions in the terminal
+PYTHONPATH=src python scripts/chat.py --compare  # also run the big model alone and show its tokens
+```
+
+Every message is answered with fan-out. For each turn it prints the searches, the Wikipedia pages
+it used, the answer, and the tokens, cost units and time. `--compare` adds the big model's tokens
+alone, so you see the saving on that question. Each turn is appended to `chat_log.jsonl`
+(question, searches, summaries, answer, tokens), so you can read the transcripts later.
+
+Follow-ups work through a rewrite step: the big model sees the last 3 question/answer pairs
+(answers cut to 300 characters) and turns "and how tall is it?" into a standalone question. That
+one call is counted in the big-model tokens. The fan-out then runs on the standalone question only,
+with a throw-away in-memory database per turn. Commands: `/clear` forgets the conversation,
+`/quit` exits.
+
+Limits: every message is treated as a question to look up, so "thanks" or "hi" also goes to
+Wikipedia. There is no memory of facts between turns beyond the rewrite step.
+
 ## Notes
 
 - Token counts are Ollama's `prompt_eval_count + eval_count`. If the server reuses cached

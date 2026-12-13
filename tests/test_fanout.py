@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from fakes import Crash, FakeClient, FakeSource
 
+from query_fanout_lab.chatbot import MAX_HISTORY, ask, page_title, standalone_question
 from query_fanout_lab.llm import LLM
 from query_fanout_lab.metrics import score, summarize, unsupported_numbers
 from query_fanout_lab.pipeline import parse_plan, run_pipeline
@@ -148,3 +149,68 @@ def test_fanout_uses_fewer_big_tokens_when_sources_are_long():
 
 def test_summarize_with_nothing_compared():
     assert summarize(make_store().all_questions(), [], 0.2) == {"questions_compared": 0}
+
+
+# --- chat ---
+
+def chat(message, history=(), client=None, source=None, compare=False):
+    client = client or FakeClient()
+    source = source or FakeSource()
+    llm = LLM(client)
+    turn = asyncio.run(ask(llm, "big", "small", source, message, history, compare=compare))
+    return turn, client, source
+
+
+def test_chat_turn_answers_and_reports():
+    turn, client, source = chat("Who wrote Hamlet and who wrote Emma?")
+    assert turn["standalone"] == turn["message"]  # no history, so no rewrite call
+    assert len(turn["queries"]) == 2
+    assert turn["answer"] and not turn["answer"].startswith("(no answer")
+    assert turn["big_tokens"] > 0 and turn["small_tokens"] > 0
+    assert client.models_used.count("big") == 2  # plan + collate, no baseline
+    assert "baseline_big_tokens" not in turn
+
+
+def test_chat_follow_up_is_rewritten_with_history():
+    history = [("Who wrote Hamlet?", "Shakespeare wrote Hamlet.")]
+    turn, client, _ = chat("When was it written", history)
+    assert turn["standalone"] == "When was it written (rewritten)"
+    assert client.models_used.count("big") == 3  # rewrite + plan + collate
+
+
+def test_rewrite_uses_only_recent_history_and_survives_errors():
+    history = [(f"q{i}", f"a{i}") for i in range(10)]
+    seen = {}
+
+    class Spy(FakeClient):
+        async def chat(self, model, messages, **kwargs):
+            seen["prompt"] = messages[-1]["content"]
+            return await super().chat(model, messages, **kwargs)
+
+    asyncio.run(standalone_question(LLM(Spy()), "big", history, "and then?"))
+    assert seen["prompt"].count("Q: ") == MAX_HISTORY
+    assert "q9" in seen["prompt"] and "q0" not in seen["prompt"]
+
+    class Broken:
+        async def chat(self, *args, **kwargs):
+            raise ConnectionError("down")
+
+    assert asyncio.run(standalone_question(LLM(Broken()), "big", history, "and then?")) == ("and then?", 0)
+
+
+def test_chat_compare_adds_baseline_tokens():
+    turn, client, _ = chat("Who wrote Hamlet and who wrote Emma?", compare=True)
+    assert turn["baseline_big_tokens"] > turn["big_tokens"]  # long sources cost more to read raw
+    assert client.models_used.count("big") == 3
+
+
+def test_chat_reports_failed_lookups_and_still_answers():
+    turn, _, _ = chat("Who wrote Hamlet and who wrote Emma?", source=FakeSource(fail_on="Emma"))
+    assert turn["failed"] == 1
+    assert turn["answer"]
+
+
+def test_page_title():
+    assert page_title("Mount Everest: is a mountain") == "Mount Everest"
+    assert page_title("no title here " * 20) is None
+    assert page_title(None) is None

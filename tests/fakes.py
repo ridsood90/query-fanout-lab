@@ -18,6 +18,8 @@ class FakeClient:
     async def chat(self, model, messages, options=None, think=None, format=None):
         self.models_used.append(model)
         user = messages[-1]["content"]
+        if "standalone question" in messages[0]["content"]:  # follow-up rewrite step
+            return self._reply(user.split("Latest message: ")[-1] + " (rewritten)", user)
         if format is not None:  # planner: split the question on " and "
             parts = [p.strip(" ?") for p in user.replace(",", " and").split(" and ") if p.strip(" ?")]
             return self._reply(json.dumps({"queries": parts or [user]}), user)
