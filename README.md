@@ -25,10 +25,12 @@ models. Wikipedia is the only data source.
 
 ```mermaid
 flowchart TD
+    CH[Chat message<br/>big model rewrites follow-ups] -->|standalone question| Q
     Q[(questions)] -->|status new| P[1 Plan<br/>big model + JSON schema]
     P -->|2 to 5 queries per question| SQ[(subqueries<br/>= the work queue)]
     SQ -->|claim_subquery, atomic| W[2 Fetch workers x N]
     W -->|HTTP GET| WK[Wikipedia API]
+    W <-->|same query again| MEM[(LookupCache<br/>session memory)]
     W -->|raw text| SM[small model<br/>summary]
     SM -->|summary + tokens| SQ
     SQ -->|all sub-queries of a question finished| C[3 Collate<br/>big model reads summaries]
@@ -42,12 +44,26 @@ flowchart TD
 | Stage | Reads | Model | Writes | Concurrency |
 |---|---|---|---|---|
 | 1 Plan | questions with status `new` | big, structured JSON output | `subqueries` rows, `plan_tokens`, status `planned` (one transaction) | N at a time |
-| 2 Fetch | next `pending` sub-query | small, after the Wikipedia call | `source_text`, `summary`, `small_tokens`, status `done` or `failed` | N workers |
+| 2 Fetch | next `pending` sub-query (a cache hit skips the fetch and the small model) | small, after the Wikipedia call | `source_text`, `summary`, `small_tokens`, status `done` or `failed` | N workers |
 | 3 Collate | questions `planned` with no `pending` or `running` sub-query | big, reads summaries only | `answer`, `collate_tokens`, status `answered` | N at a time |
 | 4 Baseline | `answered` questions with no baseline | big, reads the raw `source_text` | `baseline_answer`, `baseline_tokens` | N at a time |
 
 Stages run one after another (all plans, then all fetches, and so on). Inside a stage the work
 runs in parallel. Ollama needs `OLLAMA_NUM_PARALLEL` set to serve parallel requests.
+
+### Two ways in
+
+| Entry point | What it does |
+|---|---|
+| `scripts/run_fanout.py` | Batch: queues the 12 test questions in `fanout.db`, runs all four stages, prints the comparison. Resumable. |
+| `scripts/chat.py` | Chat: one message at a time. Each turn uses a throw-away in-memory database and the same four stages, with the baseline only if `--compare` is set. |
+
+Chat adds two things on top of the pipeline, both about context:
+- **Rewrite step.** From the second message on, the big model sees the last 3 question/answer pairs
+  (answers cut to 300 characters) and turns a follow-up into a standalone question. The pipeline
+  only ever sees that standalone question, never the conversation.
+- **Lookup memory.** `LookupCache` keeps the fetched text and the summary for each search query for
+  the session. A repeated query costs no fetch and no small-model tokens.
 
 ### Data model (SQLite, `fanout.db`)
 
@@ -69,6 +85,7 @@ multi-process use is not tested.
 | Wikipedia returns no text | The summary is "Nothing relevant." and no small-model call is made |
 | Small-model call times out or errors | The sub-query is `failed`; the run goes on |
 | Collate or baseline call fails | The question stays as it was and a rerun retries it |
+| A lookup failed earlier in a chat | Failed lookups are never cached, so they are tried again |
 | Ctrl+C or crash | Rerun without `--fresh`: sub-queries left `running` go back to `pending`; finished plans and summaries are kept |
 
 ### How the comparison is kept fair
@@ -77,6 +94,9 @@ multi-process use is not tested.
   is who reads the raw text.
 - Same `temperature 0`, thinking off, and `num_ctx 8192` on every call.
 - The baseline answer and the fan-out answer use the same answer prompt.
+- In chat, the baseline is charged for the rewrite step too, because it also needs the standalone question.
+- The cost ratio is not fixed: the break-even ratio shows how cheap a small-model token must be
+  for fan-out to win.
 
 ### Known limits
 
@@ -85,10 +105,22 @@ multi-process use is not tested.
 - Only one page per query and 2,500 characters of its introduction are fetched.
 - Token counts can be low when Ollama reuses a cached prompt.
 - The 0.2 small-model cost ratio is an assumption.
+- Cached summaries were written for the first question that used the query. A later question that
+  needs other facts from the same page does not get them.
+- Chat treats every message as a lookup, so "thanks" also goes to Wikipedia.
 - Small models invent facts. In the first 2-question run the 1.7B summaries contained dates
   that were not in the source text, and the big model repeated them in the final answer.
   The "invented numbers" metric and the stricter prompts were added for this.
 - No end-to-end latency per question is recorded, only the time of each stage.
+
+### Ideas not built yet
+
+- Compare small-model sizes (0.6B, 1.7B, 4B) on cost, score and invented numbers.
+- Turn the sub-query worker into a small agent with two tools, `wiki_search` (titles and snippets)
+  and `wiki_get_page` (text, with an offset), so it can correct a bad search.
+- Store facts as rows (fact, source title, verbatim quote) and check that each quote appears in the
+  source, which is stricter than the invented-numbers check.
+- A progress printer for the batch run.
 
 ## What is measured
 
@@ -168,4 +200,4 @@ models from the same provider. Locally there is no price, only time and memory.
 
 ## Results
 
-To be filled in after the first runs.
+Parked until the 12-question run and the small-model size comparison are done.
