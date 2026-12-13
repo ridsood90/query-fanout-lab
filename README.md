@@ -81,7 +81,7 @@ multi-process use is not tested.
 | What goes wrong | What happens |
 |---|---|
 | Planner returns bad JSON, an empty list, or times out | The whole question becomes the one sub-query; a warning is printed |
-| Wikipedia call fails (after 2 retries) | The sub-query is `failed` with the error; the run goes on; collate sees "(source failed)" |
+| Wikipedia call fails (after 4 retries, waiting as long as `Retry-After` says) | The sub-query is `failed` with the error; the run goes on; collate sees "(source failed)" |
 | Wikipedia returns no text | The summary is "Nothing relevant." and no small-model call is made |
 | Small-model call times out or errors | The sub-query is `failed`; the run goes on |
 | Collate or baseline call fails | The question stays as it was and a rerun retries it |
@@ -148,6 +148,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ollama pull qwen3:8b && ollama pull qwen3:1.7b
 pytest
+export WIKI_CONTACT="https://github.com/<you>/query-fanout-lab"   # or your email, see below
 PYTHONPATH=src python scripts/run_fanout.py --fresh --n 2     # check the fetch works
 PYTHONPATH=src python scripts/run_fanout.py --fresh --n 12    # all questions
 ```
@@ -181,6 +182,16 @@ the standalone question.
 
 Limits: every message is treated as a question to look up, so "thanks" or "hi" also goes to
 Wikipedia. There is no memory of facts between turns beyond the rewrite step.
+
+## Wikipedia rules
+
+Wikimedia requires every API client to send a User-Agent that says how to contact you, and asks for
+at most 3 requests at the same time and for waiting as long as `Retry-After` says after a 429. Without
+a contact the traffic counts as unidentified and gets a low rate limit. This project follows all three:
+pass `--contact` (your repo URL or email) or set `WIKI_CONTACT`; at most 2 requests run at once even
+with more workers; a 429 waits for `Retry-After`. The first 12-question run failed 26 of 36 lookups
+with 429 before this was fixed, so any run that prints the "lookups failed" warning is not a fair
+comparison.
 
 ## Choosing the cost ratio
 

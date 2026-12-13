@@ -8,7 +8,9 @@ from query_fanout_lab.llm import LLM
 from query_fanout_lab.metrics import score, summarize, unsupported_numbers
 from query_fanout_lab.pipeline import LookupCache, parse_plan, run_pipeline
 from query_fanout_lab.store import Store
-from query_fanout_lab.wikipedia import parse_extracts
+import httpx
+
+from query_fanout_lab.wikipedia import WikipediaSource, parse_extracts, retry_wait, user_agent
 
 QUESTIONS = [
     ("Who wrote Hamlet and who wrote Emma?", ["Hamlet"]),
@@ -245,3 +247,69 @@ def test_failed_lookups_are_not_remembered():
     asyncio.run(ask(LLM(FakeClient()), "big", "small", FakeSource(fail_on="Emma"),
                     "Who wrote Hamlet and who wrote Emma?", cache=cache))
     assert list(cache.items) == ["who wrote hamlet"]
+
+
+# --- Wikipedia client rules ---
+
+PAGE = {"query": {"pages": {"1": {"title": "K2", "index": 1, "extract": "K2 is a mountain."}}}}
+
+
+def source_with(handler, **kwargs):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    waits = []
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    return WikipediaSource(client=client, sleep=fake_sleep, **kwargs), waits
+
+
+def test_user_agent_contains_the_contact():
+    assert "me@example.org" in user_agent("me@example.org")
+    with pytest.raises(ValueError):
+        WikipediaSource()  # no contact and no client
+
+
+def test_429_waits_for_retry_after_then_succeeds():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) < 3:
+            return httpx.Response(429, headers={"Retry-After": "7"})
+        return httpx.Response(200, json=PAGE)
+
+    source, waits = source_with(handler)
+    assert asyncio.run(source.fetch("K2")) == "K2: K2 is a mountain."
+    assert waits == [7.0, 7.0]
+
+
+def test_backoff_without_retry_after_and_final_failure():
+    source, waits = source_with(lambda request: httpx.Response(429), retries=3)
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(source.fetch("K2"))
+    assert waits == [1.0, 2.0, 4.0]  # doubles each time, no wait after the last try
+
+
+def test_retry_wait_is_capped_and_ignores_dates():
+    assert retry_wait(httpx.Response(429, headers={"Retry-After": "999"}), 1.0) == 30.0
+    assert retry_wait(httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), 2.0) == 2.0
+
+
+def test_never_more_than_two_requests_at_once():
+    state = {"now": 0, "peak": 0}
+
+    async def handler(request):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        return httpx.Response(200, json=PAGE)
+
+    source, _ = source_with(handler, max_concurrent=2)
+
+    async def many():
+        await asyncio.gather(*(source.fetch(f"q{i}") for i in range(8)))
+
+    asyncio.run(many())
+    assert state["peak"] == 2

@@ -36,7 +36,7 @@ async def main(args) -> None:
     for model in (args.big_model, args.small_model):  # load both models before timing
         await llm.ask(model, "Reply briefly.", "hi")
 
-    source = WikipediaSource(pages=args.pages, max_chars=args.max_chars)
+    source = WikipediaSource(contact=args.contact, pages=args.pages, max_chars=args.max_chars)
     times = await run_pipeline(
         llm, args.big_model, args.small_model, source, store,
         workers=args.workers, max_subqueries=args.max_subqueries, baseline=not args.no_baseline,
@@ -45,6 +45,11 @@ async def main(args) -> None:
     print("\nPhase wall time (seconds, this run):", times)
     for key, value in summarize(store.all_questions(), store.all_subqueries(), args.ratio).items():
         print(f"{key:22}{value}")
+    failed = [s for s in store.all_subqueries() if s["status"] == "failed"]
+    if failed:
+        print(f"\nWARNING: {len(failed)} of {len(store.all_subqueries())} lookups failed, so these numbers "
+              f"are not a fair comparison.\n  first error: {failed[0]['error'].splitlines()[0][:150]}\n"
+              "  Fix the cause, then rerun with --fresh.")
     print("\nSample answers (first question):")
     first = store.all_questions()[0]
     print("  fan-out :", (first["answer"] or "").strip()[:300])
@@ -63,7 +68,12 @@ if __name__ == "__main__":
     parser.add_argument("--max-chars", type=int, default=2500, help="characters fetched per sub-query")
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds per model call")
     parser.add_argument("--num-ctx", type=int, default=8192)
+    parser.add_argument("--contact", default=os.environ.get("WIKI_CONTACT"),
+                        help="URL or email for the Wikipedia User-Agent (required by Wikimedia); or set WIKI_CONTACT")
     parser.add_argument("--ratio", type=float, default=0.2, help="small-model cost relative to big (assumption)")
     parser.add_argument("--no-baseline", action="store_true")
     parser.add_argument("--fresh", action="store_true", help="delete the database first")
-    asyncio.run(main(parser.parse_args()))
+    args = parser.parse_args()
+    if not args.contact:
+        parser.error("give --contact (your repo URL or email) or set WIKI_CONTACT; Wikimedia requires it")
+    asyncio.run(main(args))

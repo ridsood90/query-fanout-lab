@@ -10,6 +10,7 @@ Each turn is appended to chat_log.jsonl, so you can read the transcripts later.
 import argparse
 import asyncio
 import json
+import os
 
 import ollama
 
@@ -50,7 +51,7 @@ async def main(args) -> None:
     llm = LLM(ollama.AsyncClient(), timeout_s=args.timeout, num_ctx=args.num_ctx)
     for model in (args.big_model, args.small_model):  # load both models before the first question
         await llm.ask(model, "Reply briefly.", "hi")
-    source = WikipediaSource(pages=args.pages, max_chars=args.max_chars)
+    source = WikipediaSource(contact=args.contact, pages=args.pages, max_chars=args.max_chars)
 
     cache = None if args.no_memory else LookupCache()
     history: list[tuple[str, str]] = []
@@ -88,11 +89,16 @@ if __name__ == "__main__":
     parser.add_argument("--max-chars", type=int, default=2500)
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--num-ctx", type=int, default=8192)
+    parser.add_argument("--contact", default=os.environ.get("WIKI_CONTACT"),
+                        help="URL or email for the Wikipedia User-Agent (required by Wikimedia); or set WIKI_CONTACT")
     parser.add_argument("--ratio", type=float, default=0.2, help="small-model cost relative to big (assumption)")
     parser.add_argument("--compare", action="store_true", help="also run the big model alone and show its tokens")
     parser.add_argument("--no-memory", action="store_true", help="do not reuse earlier lookups")
     parser.add_argument("--log", default="chat_log.jsonl")
     try:
-        asyncio.run(main(parser.parse_args()))
+        args = parser.parse_args()
+        if not args.contact:
+            parser.error("give --contact (your repo URL or email) or set WIKI_CONTACT; Wikimedia requires it")
+        asyncio.run(main(args))
     except KeyboardInterrupt:
         print("\nbye")
