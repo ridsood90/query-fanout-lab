@@ -18,6 +18,78 @@ Local models through Ollama, sources from Wikipedia (no API keys).
 and answers directly. Using the same sources keeps the comparison fair: the only
 difference is who reads the raw text.
 
+## System design (current state)
+
+One Python process, one thread, `asyncio`. SQLite is the only shared state. Ollama serves both
+models. Wikipedia is the only data source.
+
+```mermaid
+flowchart TD
+    Q[(questions)] -->|status new| P[1 Plan<br/>big model + JSON schema]
+    P -->|2 to 5 queries per question| SQ[(subqueries<br/>= the work queue)]
+    SQ -->|claim_subquery, atomic| W[2 Fetch workers x N]
+    W -->|HTTP GET| WK[Wikipedia API]
+    W -->|raw text| SM[small model<br/>summary]
+    SM -->|summary + tokens| SQ
+    SQ -->|all sub-queries of a question finished| C[3 Collate<br/>big model reads summaries]
+    SQ -->|raw source_text| B[4 Baseline<br/>big model reads raw text]
+    C --> M[Metrics]
+    B --> M
+```
+
+### Stages
+
+| Stage | Reads | Model | Writes | Concurrency |
+|---|---|---|---|---|
+| 1 Plan | questions with status `new` | big, structured JSON output | `subqueries` rows, `plan_tokens`, status `planned` (one transaction) | N at a time |
+| 2 Fetch | next `pending` sub-query | small, after the Wikipedia call | `source_text`, `summary`, `small_tokens`, status `done` or `failed` | N workers |
+| 3 Collate | questions `planned` with no `pending` or `running` sub-query | big, reads summaries only | `answer`, `collate_tokens`, status `answered` | N at a time |
+| 4 Baseline | `answered` questions with no baseline | big, reads the raw `source_text` | `baseline_answer`, `baseline_tokens` | N at a time |
+
+Stages run one after another (all plans, then all fetches, and so on). Inside a stage the work
+runs in parallel. Ollama needs `OLLAMA_NUM_PARALLEL` set to serve parallel requests.
+
+### Data model (SQLite, `fanout.db`)
+
+| Table | Fields |
+|---|---|
+| `questions` | `id`, `text`, `keywords` (JSON), `status` (new, planned, answered), `plan_tokens`, `plan_s`, `answer`, `collate_tokens`, `collate_s`, `baseline_answer`, `baseline_tokens`, `baseline_s` |
+| `subqueries` | `id`, `question_id`, `query`, `status` (pending, running, done, failed), `source_text`, `summary`, `small_tokens`, `elapsed_s`, `error` |
+
+Queue claim: one `UPDATE subqueries SET status='running' WHERE id = (SELECT id ... status='pending'
+ORDER BY id LIMIT 1) RETURNING *`. Two workers cannot get the same row. Tested with 4 workers;
+multi-process use is not tested.
+
+### Failure handling
+
+| What goes wrong | What happens |
+|---|---|
+| Planner returns bad JSON, an empty list, or times out | The whole question becomes the one sub-query; a warning is printed |
+| Wikipedia call fails (after 2 retries) | The sub-query is `failed` with the error; the run goes on; collate sees "(source failed)" |
+| Wikipedia returns no text | The summary is "Nothing relevant." and no small-model call is made |
+| Small-model call times out or errors | The sub-query is `failed`; the run goes on |
+| Collate or baseline call fails | The question stays as it was and a rerun retries it |
+| Ctrl+C or crash | Rerun without `--fresh`: sub-queries left `running` go back to `pending`; finished plans and summaries are kept |
+
+### How the comparison is kept fair
+
+- Baseline and fan-out use the same sub-queries and the same fetched text, so the only difference
+  is who reads the raw text.
+- Same `temperature 0`, thinking off, and `num_ctx 8192` on every call.
+- The baseline answer and the fan-out answer use the same answer prompt.
+
+### Known limits
+
+- The baseline uses the planner's sub-queries, so it benefits from planning.
+- The answer score is a keyword check, and the 12 questions are short fact lookups.
+- Only one page per query and 2,500 characters of its introduction are fetched.
+- Token counts can be low when Ollama reuses a cached prompt.
+- The 0.2 small-model cost ratio is an assumption.
+- Small models invent facts. In the first 2-question run the 1.7B summaries contained dates
+  that were not in the source text, and the big model repeated them in the final answer.
+  The "invented numbers" metric and the stricter prompts were added for this.
+- No end-to-end latency per question is recorded, only the time of each stage.
+
 ## What is measured
 
 - Big-model tokens: fan-out (plan + collate) against baseline.
