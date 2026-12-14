@@ -227,4 +227,42 @@ models from the same provider. Locally there is no price, only time and memory.
 
 ## Results
 
-Parked until the 12-question run and the small-model size comparison are done.
+Setup: 12 fact questions, Wikipedia as the source, `qwen3:8b` as the big model, two small models
+(`qwen3:1.7b` and `qwen3:4b-instruct`), `temperature=0`, one run each, 0 failed lookups. These charts
+come from `scripts/report.py`.
+
+![Cost saved against the price ratio](docs/report-1-cost-saved.png)
+
+![Big-model and small-model tokens](docs/report-2-tokens.png)
+
+![Answer score and invented numbers](docs/report-3-quality.png)
+
+| | 1.7B | 4B instruct |
+|---|---|---|
+| Big-model tokens, fan-out vs baseline | 6,132 vs 18,706 (67% fewer) | 6,360 vs 18,706 (66% fewer) |
+| Small-model tokens | 23,102 | 22,962 |
+| Cost saved at ratio 0.2 / 0.5 / 1.0 | 42.5% / 5.5% / -56.3% | 41.4% / 4.6% / -56.8% |
+| Break-even ratio | 0.54 | 0.54 |
+| Answer score (baseline is 1.00) | 0.93 | 1.00 |
+| Summaries with an invented number | 2 of 36 | 0 of 36 |
+
+Full tables: [all numbers](docs/report-4-all-numbers.png) and
+[score per question](docs/report-5-per-question.png).
+
+What this shows:
+- Fan-out moves the reading to the small model. The big model reads about two thirds less, but the
+  small model still reads the same text, so the saving depends on the price ratio. Above a ratio of
+  about 0.54 fan-out costs more than the big model alone.
+- A bigger small model did not change the cost, because both read the same text. It changed quality:
+  the 1.7B model missed facts on 2 of 12 questions (Everest and K2 years, the planets question) and
+  invented numbers in 2 summaries; the 4B model matched the baseline on all 12.
+- By size the 1.7B model is about 0.2 of the 8B model, which keeps most of the saving. The 4B model
+  is about 0.5, where the saving is only about 5%. So the real trade-off is cost against accuracy.
+
+Limits: 12 short questions, one run each. The score is a keyword check and the invented-number check
+misses a real number attached to the wrong claim. The ratio is an assumption, not a measurement.
+
+A mistake worth remembering: the first 4B run used the plain `qwen3:4b` tag, which appears to be the
+thinking build, and `think=False` did not stop it. Its summaries averaged 2,646 characters (1.7B:
+352) because the model wrote its reasoning into the summary, so fan-out cost more than the baseline.
+Check the summary length before trusting a new small model. `qwen3:4b-instruct` fixed it.
